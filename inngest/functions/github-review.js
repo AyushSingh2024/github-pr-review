@@ -10,6 +10,8 @@
 
 import {inngest} from "../client.js"
 import {octokit} from "../../lib/github.js"
+import {run} from '@octokit/agents'
+import { githubPullrequestReviewAgent } from "../../agent/agent.js"
 
 export const githubPullRequestReview = inngest.createFunction(
     { id: 'github-pr-review',
@@ -39,12 +41,15 @@ export const githubPullRequestReview = inngest.createFunction(
                         commits: pullRequestObject.data.commits,
                         comments: pullRequestObject.data.comments,
                         diffURL: pullRequestObject.data.diff_url,
-                        url:pullRequestObject.data.url
+                        url:pullRequestObject.data.url,
+                        head: {//It’s useful to know exactly which branch and commit the review is about. The PR’s target branch is called base.
+                            ref: pullRequestObject.data.head.ref,
+                            sha: pullRequestObject.data.head.sha,
+                        },
                     }
                 }
                 catch(error){
                     return {message: "repo not found"}
-                    return null
                 }
         })
          if (!pullRequestInfo)
@@ -77,6 +82,41 @@ export const githubPullRequestReview = inngest.createFunction(
 
     if(changes.length == 0)
         return {message:"no changes"}
+
+    const aiResponse = await step.run('ai-analyse', async() => {
+        const llmResponse = await run(
+            githubPullrequestReviewAgent,
+
+            `
+            Pull Request Information:
+            ${JSON.stringify(pullRequestInfo, null, 2)}\n\n
+
+            Changes:
+            ${JSON.stringify(changes, null, 2)}`
+        )
+    })
+
+    const comment = await step.run('post-comment', async () => {
+        const {criticalFixes, suggestions, content} = aiResponse.result;
+
+        const sections = [content]
+
+        if (criticalFixes?.length)
+        sections.push(
+          `**Critical Changes:**\n${criticalFixes.map((fix) => `- ${fix}`).join('\n')}`,
+        );
+
+      if (suggestions?.length)
+        sections.push(
+          `**Suggestions:**\n${suggestions.map((suggestion) => `- ${suggestion}`).join('\n')}`,
+        );
+
+      await octokit.issues.createComment({
+        owner,
+        repo,
+        issue_number: pull_number,
+        body: sections.join('\n\n'),
+      })
+    })
     }
-    
 )
