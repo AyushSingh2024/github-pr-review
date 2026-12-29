@@ -10,7 +10,7 @@
 
 import {inngest} from "../client.js"
 import {octokit} from "../../lib/github.js"
-import {run} from '@octokit/agents'
+import {run} from '@openai/agents'
 import { githubPullrequestReviewAgent } from "../../agent/agent.js"
 
 export const githubPullRequestReview = inngest.createFunction(
@@ -94,10 +94,16 @@ export const githubPullRequestReview = inngest.createFunction(
             Changes:
             ${JSON.stringify(changes, null, 2)}`
         )
+
+        return llmResponse.finalOutput;
     })
 
     const comment = await step.run('post-comment', async () => {
-        const {criticalFixes, suggestions, content} = aiResponse.result;
+        if (!aiResponse) {
+            throw new Error('AI review returned no output')
+        }
+
+        const {criticalFixes, suggestions, content} = aiResponse;
 
         const sections = [content]
 
@@ -111,12 +117,23 @@ export const githubPullRequestReview = inngest.createFunction(
           `**Suggestions:**\n${suggestions.map((suggestion) => `- ${suggestion}`).join('\n')}`,
         );
 
-      await octokit.issues.createComment({
+      const response = await octokit.issues.createComment({
         owner,
         repo,
         issue_number: pull_number,
         body: sections.join('\n\n'),
       })
+
+      return {
+        id: response.data.id,
+        url: response.data.html_url,
+      }
     })
+
+    return {
+      pullRequest: pullRequestInfo.number,
+      review: aiResponse,
+      comment: comment,
+    }
     }
 )
